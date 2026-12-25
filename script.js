@@ -3,43 +3,44 @@
   const $ = (sel, ctx = document) => ctx.querySelector(sel);
   const $$ = (sel, ctx = document) => [...ctx.querySelectorAll(sel)];
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+  const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+  const smoothstep = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+  const mix = (a, b, t) => a + (b - a) * t;
 
-  // ---- Theme ----
-  const storedTheme = (() => { try { return localStorage.getItem("theme"); } catch { return null; } })();
-  root.dataset.theme = storedTheme || "dark";
+  // ---- Theme (the saved theme is applied by the inline script in <head>) ----
+  const themeColor = $('meta[name="theme-color"]');
+  const syncThemeColor = () => { themeColor.content = root.dataset.theme === "light" ? "#eceff2" : "#0b0c0e"; };
+  syncThemeColor();
   $("#themeToggle").addEventListener("click", () => {
     root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+    syncThemeColor();
     try { localStorage.setItem("theme", root.dataset.theme); } catch {}
   });
 
   // ---- Mobile menu ----
   const menuBtn = $("#menuToggle");
-  const links = $(".nav__links");
+  const menu = $("#menu");
+  const menuIsOpen = () => root.classList.contains("menu-open");
   const setMenu = (open) => {
-    links.classList.toggle("is-open", open);
+    root.classList.toggle("menu-open", open);
     menuBtn.setAttribute("aria-expanded", String(open));
+    menuBtn.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+    menu.inert = !open;
   };
-  menuBtn.addEventListener("click", () => setMenu(!links.classList.contains("is-open")));
-  $$("a", links).forEach((a) => a.addEventListener("click", () => setMenu(false)));
-
-  // ---- Scroll: nav border + progress bar ----
-  const nav = $(".nav");
-  const progress = $(".scroll-progress");
-  const onScroll = () => {
-    const y = window.scrollY;
-    nav.classList.toggle("is-scrolled", y > 10);
-    const max = document.documentElement.scrollHeight - window.innerHeight;
-    progress.style.transform = `scaleX(${max > 0 ? y / max : 0})`;
-  };
-  window.addEventListener("scroll", onScroll, { passive: true });
-  onScroll();
+  setMenu(false);
+  menuBtn.addEventListener("click", () => setMenu(!menuIsOpen()));
+  menu.addEventListener("click", (e) => { if (e.target.closest("a") || e.target === menu) setMenu(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && menuIsOpen()) { setMenu(false); menuBtn.focus(); } });
+  window.matchMedia("(min-width: 1121px)").addEventListener("change", (e) => { if (e.matches) setMenu(false); });
 
   // ---- Active nav link ----
   const navLinks = $$(".nav__links a");
   const sectionObserver = new IntersectionObserver((entries) => {
     entries.forEach((entry) => {
-      if (!entry.isIntersecting) return;
-      navLinks.forEach((a) => a.classList.toggle("is-active", a.getAttribute("href") === `#${entry.target.id}`));
+      navLinks.forEach((a) => {
+        if (a.getAttribute("href") === `#${entry.target.id}`) a.classList.toggle("is-active", entry.isIntersecting);
+      });
     });
   }, { rootMargin: "-45% 0px -50% 0px" });
   $$("main section[id]").forEach((s) => sectionObserver.observe(s));
@@ -48,170 +49,195 @@
   const revealObserver = new IntersectionObserver((entries) => {
     entries.forEach((entry) => {
       if (!entry.isIntersecting) return;
-      entry.target.classList.add("is-visible");
+      entry.target.classList.add("is-in");
       revealObserver.unobserve(entry.target);
     });
-  }, { threshold: 0.12 });
-  $$(".reveal").forEach((el, i) => {
-    el.style.transitionDelay = `${(i % 4) * 70}ms`;
-    revealObserver.observe(el);
-  });
+  }, { threshold: 0, rootMargin: "0px 0px -8% 0px" });
+  $$("[data-reveal]").forEach((el) => revealObserver.observe(el));
 
-  // ---- Stat counters ----
-  const countObserver = new IntersectionObserver((entries) => {
-    entries.forEach((entry) => {
-      if (!entry.isIntersecting) return;
-      const el = entry.target;
-      const target = parseFloat(el.dataset.count);
-      const decimals = parseInt(el.dataset.decimals || "0", 10);
-      const suffix = el.dataset.suffix || "";
-      const duration = reduceMotion ? 0 : 1400;
-      const start = performance.now();
-      const tick = (now) => {
-        const t = duration ? Math.min((now - start) / duration, 1) : 1;
-        const eased = 1 - Math.pow(1 - t, 3);
-        el.textContent = (target * eased).toFixed(decimals) + suffix;
-        if (t < 1) requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-      countObserver.unobserve(el);
-    });
-  }, { threshold: 0.6 });
-  $$("[data-count]").forEach((el) => countObserver.observe(el));
-
-  // ---- Typing effect ----
-  const typed = $("#typed");
-  const phrases = [
-    "scalable backends",
-    "real-time IoT platforms",
-    "secure REST APIs",
-    "React & Angular apps",
-    "AI-powered products",
-    "things that ship on time",
-  ];
+  // ---- Stat counters (the final numbers are already in the HTML) ----
   if (!reduceMotion) {
-    // When a phrase wraps onto another line (or back), animate the title's height so the
-    // content below slides instead of jumping. The title is measured at its natural height,
-    // then the height is set explicitly so CSS can transition it.
-    const title = $(".hero__title");
-    const inner = document.createElement("span");
-    inner.style.display = "block";
-    inner.append(...title.childNodes);
-    title.append(inner);
-    title.classList.add("is-fitted");
-    let titleH = 0;
-    const fitTitle = () => {
-      // Natural height = wrapped content + the title's own padding (measured without touching its height)
-      const cs = getComputedStyle(title);
-      const h = Math.ceil(inner.getBoundingClientRect().height + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom));
-      if (h === titleH) return;
-      if (!titleH) { title.style.transition = "none"; title.style.height = `${h}px`; void title.offsetHeight; title.style.transition = ""; }
-      titleH = h;
-      title.style.height = `${h}px`;
-    };
-    fitTitle();
-    window.addEventListener("resize", fitTitle, { passive: true });
-    document.fonts?.ready.then(fitTitle);
-
-    // Pause while the hero is off screen: its height changes would otherwise shift the page
-    // (and whatever is under the pointer) while the visitor reads further down.
-    let heroVisible = true, paused = false;
-    new IntersectionObserver(([entry]) => {
-      heroVisible = entry.isIntersecting;
-      if (heroVisible && paused) { paused = false; setTimeout(step, 300); }
-    }).observe(title);
-
-    let p = 0, c = phrases[0].length, deleting = true;
-    const step = () => {
-      if (!heroVisible) { paused = true; return; }
-      const word = phrases[p];
-      c += deleting ? -1 : 1;
-      typed.textContent = word.slice(0, c);
-      fitTitle();
-      let delay = deleting ? 40 : 80;
-      if (!deleting && c === word.length) { deleting = true; delay = 1800; }
-      else if (deleting && c === 0) { deleting = false; p = (p + 1) % phrases.length; delay = 300; }
-      setTimeout(step, delay);
-    };
-    setTimeout(step, 2200);
+    const countObserver = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        const el = entry.target;
+        countObserver.unobserve(el);
+        const target = parseFloat(el.dataset.count);
+        const decimals = parseInt(el.dataset.decimals || "0", 10);
+        const start = performance.now();
+        const tick = (now) => {
+          const t = clamp((now - start) / 1400);
+          el.textContent = (target * (1 - Math.pow(1 - t, 3))).toFixed(decimals) + (el.dataset.suffix || "");
+          if (t < 1) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+    }, { threshold: 0.6 });
+    $$("[data-count]").forEach((el) => countObserver.observe(el));
   }
 
-  // ---- Skill card spotlight ----
-  $$(".skill-card").forEach((card) => {
-    card.addEventListener("pointermove", (e) => {
-      const r = card.getBoundingClientRect();
-      card.style.setProperty("--mx", `${e.clientX - r.left}px`);
-      card.style.setProperty("--my", `${e.clientY - r.top}px`);
-    });
-  });
+  // ---- Hero deck ----
+  // Three poses per tile, blended every frame: dealt in from below (time), standing in the deck
+  // (pointer tilts it), and laid out in rows that slide past each other (scroll).
+  const hero = (() => {
+    const section = $(".hero"), stage = $(".hero__stage"), tilt = $(".deck__tilt");
+    const name = $(".hero__name"), copy = $(".hero__copy"), side = $(".hero__side");
+    const tiles = $$(".tile");
+    if (reduceMotion) return null;
 
-  // ---- Motion effects ----
-  // Stagger index for the tag pop-in (capped so long lists don't lag behind)
-  $$(".tags").forEach((list) => $$("li", list).forEach((li, i) => li.style.setProperty("--i", Math.min(i, 12))));
-
-  // Timeline line fills as the section scrolls past the middle of the screen
-  const timeline = $(".timeline");
-  if (timeline) {
-    if (reduceMotion) timeline.style.setProperty("--tl", 1);
-    else {
-      const drawTimeline = () => {
-        const r = timeline.getBoundingClientRect();
-        const p = (window.innerHeight * 0.6 - r.top) / r.height;
-        timeline.style.setProperty("--tl", Math.min(Math.max(p, 0), 1).toFixed(3));
+    // [row, column] for each tile once laid out; the last four only appear there
+    const WIDE = [[0, 0], [1, 0], [0, 1], [1, -1], [0, -1], [1, 1], [0, -2], [0, 2], [1, -2], [1, 2]];
+    const TALL = [[1, 0], [0, 0], [2, 0], [1, 1], [0, -1], [2, -1], [0, 1], [1, -1], [2, 1], null];
+    let m = {};
+    const measure = () => {
+      const cs = getComputedStyle(section), num = (k) => parseFloat(cs.getPropertyValue(`--deck-${k}`));
+      const vw = stage.clientWidth, vh = stage.clientHeight;
+      const w = tiles[0].offsetWidth;
+      m = {
+        vw, vh, w, h: w * 0.625, gap: parseFloat(cs.getPropertyValue("--tile-gap")), tall: vw <= vh || vw <= 760,
+        run: section.offsetHeight - vh, dx: num("x"), dy: num("y"), dz: num("z"), cx: num("cx"), cy: num("cy"), s: num("s"),
+        rx: num("rx"), ry: num("ry"), rz: num("rz"),
       };
-      window.addEventListener("scroll", drawTimeline, { passive: true });
-      drawTimeline();
+    };
+    const outExpo = (t) => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * t));
+    const DEAL = 1100, dealDelay = (i) => 350 + (5 - i) * 90;
+    let t0 = 0, pos = 0, px = 0, py = 0, tx = 0, ty = 0;
+
+    const draw = (now) => {
+      const p = clamp(pos / m.run);
+      const map = m.tall ? TALL : WIDE, rows = m.tall ? 3 : 2;
+      tiles.forEach((tile, i) => {
+        const inDeck = i < 6, k = inDeck ? i : 5;
+        const e = smoothstep(0.04 + k * 0.022, 0.52 + k * 0.022, p);
+        const cell = map[i];
+        if (!cell) { tile.style.visibility = "hidden"; return; }
+        const [row, col] = cell;
+        const slide = (row % 2 ? 1 : -1) * (p - 0.62) * m.vw * (m.tall ? 0.5 : 0.24);
+        const wx = col * (m.w + m.gap) + slide + (inDeck ? 0 : Math.sign(col) * (1 - e) * m.vw * 0.5);
+        const wy = (row - (rows - 1) / 2) * (m.h + m.gap);
+        if (!inDeck) {
+          tile.style.opacity = e > 0.01 ? 1 : 0;
+          tile.style.transform = `translate3d(${wx.toFixed(1)}px, ${wy.toFixed(1)}px, 0)`;
+          return;
+        }
+        const deal = outExpo(clamp((now - t0 - dealDelay(i)) / DEAL));
+        const x = (m.cx + (i - 2.5) * m.dx) * m.vw / 100;
+        const y = (m.cy - (i - 2.5) * m.dy) * m.vh / 100 + (1 - deal) * m.vh * 0.95;
+        const z = -i * m.dz + Math.sin(e * Math.PI) * 60;
+        tile.style.transform =
+          `translate3d(${mix(x, wx, e).toFixed(1)}px, ${mix(y, wy, e).toFixed(1)}px, ${mix(z, 0, e).toFixed(1)}px)` +
+          ` rotateX(${(m.rx * (1 - e)).toFixed(2)}deg) rotateY(${(m.ry * (1 - e)).toFixed(2)}deg)` +
+          ` rotateZ(${((m.rz + (1 - deal) * 10) * (1 - e)).toFixed(2)}deg) scale(${mix(m.s, 1, e).toFixed(4)})`;
+      });
+      const lean = 1 - smoothstep(0.02, 0.4, p);
+      tilt.style.transform = `rotateY(${(px * 7 * lean).toFixed(2)}deg) rotateX(${(-py * 5 * lean).toFixed(2)}deg)`;
+      const nameOut = smoothstep(0.05, 0.36, p), copyOut = smoothstep(0, 0.16, p);
+      name.style.opacity = 1 - nameOut;
+      name.style.transform = `translateY(${(-nameOut * m.vh * 0.22).toFixed(1)}px)`;
+      [copy, side].forEach((el) => {
+        el.style.opacity = 1 - copyOut;
+        el.style.transform = `translateY(${(-copyOut * 40).toFixed(1)}px)`;
+        el.style.visibility = copyOut > 0.98 ? "hidden" : "";
+      });
+    };
+
+    let raf = 0, last = 0, drawn = false;
+    const frame = (now) => {
+      raf = 0;
+      if (!t0) t0 = now;
+      const goal = clamp(-section.getBoundingClientRect().top, 0, m.run);
+      const ease = drawn ? 1 - Math.exp(-Math.min(now - last, 64) / 90) : 1;
+      last = now; drawn = true;
+      pos += (goal - pos) * ease; px += (tx - px) * 0.1; py += (ty - py) * 0.1;
+      if (Math.abs(goal - pos) < 0.4) pos = goal;
+      draw(now);
+      const dealing = now - t0 < dealDelay(0) + DEAL;
+      if (dealing || pos !== goal || Math.abs(tx - px) + Math.abs(ty - py) > 0.002) wake();
+    };
+    const wake = () => { if (!raf) raf = requestAnimationFrame(frame); };
+    if (finePointer) {
+      stage.addEventListener("pointermove", (e) => { tx = e.clientX / m.vw - 0.5; ty = e.clientY / m.vh - 0.5; wake(); }, { passive: true });
+      stage.addEventListener("pointerleave", () => { tx = ty = 0; wake(); });
     }
+    measure(); wake();
+    return { wake, measure };
+  })();
+
+  // ---- About statement: words light up at reading pace ----
+  const statement = $("[data-words]");
+  const words = [];
+  if (!reduceMotion) {
+    const split = (node) => [...node.childNodes].forEach((n) => {
+      if (n.nodeType === Node.ELEMENT_NODE) return split(n);
+      const frag = document.createDocumentFragment();
+      n.textContent.split(/(\s+)/).forEach((part) => {
+        if (!part.trim()) { frag.append(part); return; }
+        const s = document.createElement("span");
+        s.textContent = part; frag.append(s); words.push(s);
+      });
+      n.replaceWith(frag);
+    });
+    split(statement);
   }
+  const lightWords = () => {
+    const r = statement.getBoundingClientRect(), vh = window.innerHeight;
+    if (!words.length || r.top > vh * 1.2 || r.bottom < -vh) return;
+    const p = clamp((vh * 0.82 - r.top) / (vh * 0.42 + r.height));
+    words.forEach((s, i) => { s.style.opacity = mix(0.16, 1, clamp((p * 1.12 - i / words.length) / 0.12)).toFixed(3); });
+  };
 
-  const finePointer = window.matchMedia("(pointer: fine)").matches;
-  if (finePointer && !reduceMotion) {
-    // 3D tilt on the hero code card
-    const visual = $(".hero__visual");
-    const codeCard = $(".code-card");
-    if (visual && codeCard) {
-      visual.addEventListener("pointermove", (e) => {
-        const r = visual.getBoundingClientRect();
-        const x = (e.clientX - r.left) / r.width - 0.5;
-        const y = (e.clientY - r.top) / r.height - 0.5;
-        codeCard.classList.add("is-tilting");
-        codeCard.style.transform = `perspective(1200px) rotateY(${x * 14}deg) rotateX(${-y * 10}deg)`;
-      });
-      visual.addEventListener("pointerleave", () => {
-        codeCard.classList.remove("is-tilting");
-        codeCard.style.transform = "";
-      });
+  // ---- Project stack: cards pin and pile up, the ones underneath shrink back ----
+  const stack = $("#stack"), slots = $$(".stack__slot", stack), cards = slots.map((s) => $(".card", s));
+  slots.forEach((s, i) => s.style.setProperty("--n", i));
+  const TOP = 84, STEP = 10;
+  let pinned = false;
+  const fitStack = () => {
+    // Pinning a card taller than the window would hide its bottom, so only pin when all of them fit
+    const tallest = Math.max(...cards.map((c) => c.offsetHeight));
+    pinned = window.innerWidth > 980 && tallest + TOP + STEP * (cards.length - 1) + 16 <= window.innerHeight;
+    stack.classList.toggle("is-pinned", pinned);
+    if (!pinned) cards.forEach((c) => { c.style.transform = ""; c.style.removeProperty("--dim"); });
+  };
+  const pileUp = () => {
+    if (!pinned || reduceMotion) return;
+    const r = stack.getBoundingClientRect(), vh = window.innerHeight;
+    if (r.top > vh || r.bottom < 0) return;
+    const tops = slots.map((s) => s.getBoundingClientRect().top);
+    let depth = 0;
+    for (let i = cards.length - 1; i >= 0; i--) {
+      cards[i].style.transform = depth ? `scale(${(1 - depth * 0.028).toFixed(4)})` : "";
+      cards[i].style.setProperty("--dim", Math.min(depth * 0.22, 0.7).toFixed(3));
+      const rest = TOP + STEP * i;
+      depth += clamp((vh - tops[i]) / (vh - rest));
     }
+  };
 
-    // Magnetic primary buttons
-    $$(".btn--primary").forEach((btn) => {
-      btn.classList.add("is-magnetic");
+  // ---- One scroll loop for everything ----
+  const nav = $(".nav"), contact = $("#contact");
+  let ticking = false;
+  const update = () => {
+    ticking = false;
+    nav.classList.toggle("is-scrolled", window.scrollY > 40);
+    nav.classList.toggle("is-on-gold", contact.getBoundingClientRect().top < 36);
+    lightWords();
+    pileUp();
+  };
+  const onScroll = () => { hero?.wake(); if (!ticking) { ticking = true; requestAnimationFrame(update); } };
+  const onResize = () => { hero?.measure(); fitStack(); onScroll(); };
+  window.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", onResize, { passive: true });
+  document.fonts?.ready.then(onResize);
+  onResize();
+
+  // ---- Magnetic button ----
+  if (finePointer && !reduceMotion) {
+    $$("[data-magnet]").forEach((btn) => {
       btn.addEventListener("pointermove", (e) => {
         const r = btn.getBoundingClientRect();
-        const dx = e.clientX - (r.left + r.width / 2);
-        const dy = e.clientY - (r.top + r.height / 2);
-        btn.style.transform = `translate(${dx * 0.2}px, ${dy * 0.3}px)`;
+        btn.style.translate = `${(e.clientX - r.left - r.width / 2) * 0.18}px ${(e.clientY - r.top - r.height / 2) * 0.28}px`;
       });
-      btn.addEventListener("pointerleave", () => { btn.style.transform = ""; });
+      btn.addEventListener("pointerleave", () => { btn.style.translate = ""; });
     });
-
-    // Cursor glow, eased toward the pointer
-    const glow = document.createElement("div");
-    glow.className = "cursor-glow";
-    glow.setAttribute("aria-hidden", "true");
-    document.body.prepend(glow);
-    let gx = 0, gy = 0, tx = 0, ty = 0, raf = 0;
-    const follow = () => {
-      gx += (tx - gx) * 0.12; gy += (ty - gy) * 0.12;
-      glow.style.transform = `translate(${gx}px, ${gy}px)`;
-      raf = Math.abs(tx - gx) + Math.abs(ty - gy) > 0.5 ? requestAnimationFrame(follow) : 0;
-    };
-    window.addEventListener("pointermove", (e) => {
-      tx = e.clientX; ty = e.clientY;
-      if (!glow.classList.contains("is-on")) { gx = tx; gy = ty; glow.classList.add("is-on"); }
-      if (!raf) raf = requestAnimationFrame(follow);
-    }, { passive: true });
-    document.documentElement.addEventListener("pointerleave", () => glow.classList.remove("is-on"));
   }
 
   // ---- Back to top ----
@@ -221,21 +247,6 @@
     setMenu(false);
     window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
   }));
-
-  // ---- Project filters ----
-  const filters = $$(".filter");
-  const projects = $$(".project");
-  filters.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      filters.forEach((b) => b.classList.toggle("is-active", b === btn));
-      const f = btn.dataset.filter;
-      projects.forEach((card) => {
-        const show = f === "all" || card.dataset.cat.split(" ").includes(f);
-        card.classList.toggle("is-hidden", !show);
-        if (show) card.classList.add("is-visible");
-      });
-    });
-  });
 
   // ---- Toast ----
   const toast = $("#toast");
@@ -342,8 +353,11 @@
     "Google Gemini API": mask("googlegemini", "#8E75B2"), "Gemini API": mask("googlegemini", "#8E75B2"),
     "Three.js": mask("threedotjs"), "Cloudinary": mask("cloudinary", "#3448C5"),
     "Testing Library": mask("testinglibrary", "#E33332"),
+    "Next.js": mask("nextdotjs"), "Electron": mask("electron", "#6FB7C6"), "Rust": mask("rust", "#CE6A3B"),
+    "Drizzle ORM": mask("drizzle", "#8FBF21"), "Cloudflare R2": mask("cloudflare", "#F38020"),
+    "Deepgram": mask("deepgram", "#13EF93"), "WebGL": mask("webgl", "#B5272D"), "AWS RDS": aws,
   };
-  $$(".tags li, .marquee__track span").forEach((el) => {
+  $$(".tags li").forEach((el) => {
     const tech = TECH[el.textContent.trim()];
     if (!tech) return;
     let icon;
@@ -358,8 +372,8 @@
     icon.className = `tech-icon${tech.wide ? " tech-icon--wide" : ""}`;
     icon.setAttribute("aria-hidden", "true");
     el.prepend(icon);
-    el.classList.add("has-icon");
   });
+  fitStack(); // the logos can change card heights
 
   // ---- Footer year ----
   $("#year").textContent = new Date().getFullYear();
